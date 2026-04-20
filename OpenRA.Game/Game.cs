@@ -71,6 +71,16 @@ namespace OpenRA
 		static bool takeScreenshot = false;
 		static Benchmark benchmark = null;
 
+		// Pending in-memory frame captures; drained on the render thread right after EndFrame.
+		// Requests are completed with null when headless / no buffer exists.
+		struct PendingFrameCapture
+		{
+			public int MaxWidth;
+			public System.Threading.Tasks.TaskCompletionSource<byte[]> Completion;
+		}
+
+		static readonly System.Collections.Concurrent.ConcurrentQueue<PendingFrameCapture> pendingFrameCaptures = new();
+
 		public static event Action OnShellmapLoaded = () => { };
 
 		public static OrderManager JoinServer(ConnectionTarget endpoint, string password, bool recordReplay = true)
@@ -714,6 +724,43 @@ namespace OpenRA
 			takeScreenshot = true;
 		}
 
+		/// <summary>
+		/// Request an in-memory PNG snapshot of the current rendered frame.
+		/// The returned task completes on the render thread after the next EndFrame.
+		/// Returns null bytes when running headless (no screen buffer).
+		/// Safe to call from any thread (e.g. gRPC workers).
+		/// </summary>
+		public static System.Threading.Tasks.Task<byte[]> CaptureFrame(int maxWidth = 0)
+		{
+			var tcs = new System.Threading.Tasks.TaskCompletionSource<byte[]>(
+				System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
+
+			if (IsHeadless || Renderer == null)
+			{
+				tcs.SetResult(null);
+				return tcs.Task;
+			}
+
+			pendingFrameCaptures.Enqueue(new PendingFrameCapture { MaxWidth = maxWidth, Completion = tcs });
+			return tcs.Task;
+		}
+
+		static void DrainPendingFrameCaptures()
+		{
+			while (pendingFrameCaptures.TryDequeue(out var req))
+			{
+				try
+				{
+					var bytes = Renderer?.CaptureScreenshotPng(req.MaxWidth);
+					req.Completion.TrySetResult(bytes);
+				}
+				catch (Exception e)
+				{
+					req.Completion.TrySetException(e);
+				}
+			}
+		}
+
 		static void RenderTick()
 		{
 			using (new PerfSample("render"))
@@ -779,6 +826,11 @@ namespace OpenRA
 
 				using (new PerfSample("render_flip"))
 					Renderer.EndFrame(new DefaultInputHandler(OrderManager.World));
+
+				// Drain any pending in-memory frame captures requested over gRPC.
+				// Must run on the render thread while the screen buffer is valid.
+				if (!pendingFrameCaptures.IsEmpty)
+					DrainPendingFrameCaptures();
 
 				if (takeScreenshot)
 				{

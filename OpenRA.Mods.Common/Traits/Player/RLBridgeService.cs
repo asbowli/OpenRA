@@ -205,6 +205,63 @@ namespace OpenRA.Mods.Common.Traits
 		}
 
 		/// <summary>
+		/// Unary RPC: capture the current rendered frame as PNG.
+		/// Runs the actual texture readback on the render thread (via Game.CaptureFrame),
+		/// so it is safe to call from any gRPC worker thread.
+		/// Returns an empty image with headless=true when no renderer is active.
+		/// </summary>
+		public override async Task<RLProto.GetFrameResponse> GetFrame(
+			RLProto.GetFrameRequest request,
+			ServerCallContext context)
+		{
+			var response = new RLProto.GetFrameResponse
+			{
+				Format = string.IsNullOrEmpty(request.Format) ? "png" : request.Format,
+			};
+
+			if (Game.IsHeadless || Game.Renderer == null)
+			{
+				response.Headless = true;
+				return response;
+			}
+
+			byte[] png;
+			try
+			{
+				png = await Game.CaptureFrame(request.MaxWidth).ConfigureAwait(false);
+			}
+			catch (Exception e)
+			{
+				Log.Write("rl-bridge", $"GetFrame error: {e}");
+				throw new RpcException(new Status(StatusCode.Internal, $"GetFrame failed: {e.Message}"));
+			}
+
+			if (png == null || png.Length == 0)
+			{
+				response.Headless = true;
+				return response;
+			}
+
+			response.Image = Google.Protobuf.ByteString.CopyFrom(png);
+
+			// Report the post-downsample size by decoding the PNG header (first 24 bytes
+			// are signature + IHDR chunk: width/height at offsets 16/20, big-endian).
+			if (png.Length >= 24)
+			{
+				response.Width = (png[16] << 24) | (png[17] << 16) | (png[18] << 8) | png[19];
+				response.Height = (png[20] << 24) | (png[21] << 16) | (png[22] << 8) | png[23];
+			}
+
+			// Best-effort: report the current world tick from any active bridge.
+			var activeBridge = ExternalBotBridge.LookupSession(request.SessionId ?? "")
+				?? ExternalBotBridge.LookupSession("");
+			if (activeBridge != null)
+				response.Tick = activeBridge.CurrentWorldTick;
+
+			return response;
+		}
+
+		/// <summary>
 		/// Destroy a game session. Only available in multi-session mode.
 		/// </summary>
 		public override Task<RLProto.DestroySessionResponse> DestroySession(

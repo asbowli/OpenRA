@@ -87,6 +87,9 @@ namespace OpenRA.Mods.Common.Traits
 		readonly Queue<Order> orders = new();
 		readonly string episodeId;
 
+		/// <summary>Current world tick (best-effort; returns 0 if the world isn't ticking yet).</summary>
+		public int CurrentWorldTick => world?.WorldTick ?? 0;
+
 		Player player;
 		ObservationSerializer observationSerializer;
 		ActionHandler actionHandler;

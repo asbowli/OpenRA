@@ -540,6 +540,68 @@ namespace OpenRA
 			});
 		}
 
+		/// <summary>
+		/// Captures the current screen buffer as a PNG byte array, in-memory.
+		/// Must be called on the render thread (immediately after EndFrame).
+		/// Returns null if the screen buffer has not been initialized (e.g. headless).
+		/// The optional <paramref name="maxWidth"/> downsamples using nearest-neighbor
+		/// when the source is wider; pass 0 for full resolution.
+		/// </summary>
+		public byte[] CaptureScreenshotPng(int maxWidth = 0)
+		{
+			if (screenBuffer == null || screenSprite == null)
+				return null;
+
+			// Pull raw BGRA from the backing texture on the render thread.
+			var src = screenBuffer.Texture.GetData();
+			var srcWidth = screenSprite.Sheet.Size.Width;
+			var destWidth = screenSprite.Bounds.Width;
+			var destHeight = -screenSprite.Bounds.Height;
+
+			// Extract the screen rect from the (larger) backing surface.
+			var dest = new byte[4 * destWidth * destHeight];
+			for (var y = 0; y < destHeight; y++)
+				Array.Copy(src, 4 * y * srcWidth, dest, 4 * y * destWidth, 4 * destWidth);
+
+			// Optional downsample (nearest-neighbor) to bound gRPC payload size.
+			if (maxWidth > 0 && destWidth > maxWidth)
+			{
+				var scale = (float)maxWidth / destWidth;
+				var outW = maxWidth;
+				var outH = Math.Max(1, (int)(destHeight * scale));
+				var scaled = new byte[4 * outW * outH];
+				for (var y = 0; y < outH; y++)
+				{
+					var sy = Math.Min(destHeight - 1, (int)(y / scale));
+					for (var x = 0; x < outW; x++)
+					{
+						var sx = Math.Min(destWidth - 1, (int)(x / scale));
+						var si = 4 * (sy * destWidth + sx);
+						var di = 4 * (y * outW + x);
+						scaled[di + 0] = dest[si + 0];
+						scaled[di + 1] = dest[si + 1];
+						scaled[di + 2] = dest[si + 2];
+						scaled[di + 3] = dest[si + 3];
+					}
+				}
+
+				return new Png(scaled, SpriteFrameType.Bgra32, outW, outH).Save();
+			}
+
+			return new Png(dest, SpriteFrameType.Bgra32, destWidth, destHeight).Save();
+		}
+
+		/// <summary>
+		/// Returns the current rendered screen rectangle size (width, height),
+		/// or (0, 0) when no buffer exists (headless).
+		/// </summary>
+		public (int Width, int Height) GetScreenshotSize()
+		{
+			if (screenBuffer == null || screenSprite == null)
+				return (0, 0);
+			return (screenSprite.Bounds.Width, -screenSprite.Bounds.Height);
+		}
+
 		public void Dispose()
 		{
 			worldBuffer?.Dispose();
